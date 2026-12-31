@@ -5,13 +5,15 @@
 #include <mbedtls/sha256.h>
 #include "storage.h"
 #include "workstation.h"
+#include "crossplane_status.h"
+#include <UiLayout.h>
 
 // ============================================================
-// PLATFORM POCKET v0.8
+// PLATFORM POCKET v0.9.1-dev
 // A compact handheld platform / network toolkit for Cardputer ADV.
 // ============================================================
 
-static const char *APP_VERSION = "0.8";
+static const char *APP_VERSION = "0.9.1-dev";
 
 // 240x135 Cardputer display palette. Values are RGB565.
 uint16_t uiBg = 0x0841;
@@ -25,13 +27,15 @@ uint16_t uiSuccess = 0x47E8;
 uint16_t uiWarning = 0xFD20;
 
 int themeIndex = 0;
-int screenBrightness = 160;
+int screenBrightness = 115;
+bool displayLayoutReady = false;
 
 enum MainMenuItem
 {
     MAIN_NETWORK,
     MAIN_SECURITY,
     MAIN_DOCKER,
+    MAIN_CROSSPLANE,
     MAIN_TERMINAL,
     MAIN_NOTES,
     MAIN_TOOLS,
@@ -49,24 +53,23 @@ enum ScreenState
     SCREEN_TERMINAL,
     SCREEN_BRIGHTNESS,
     SCREEN_THEME,
+    SCREEN_CROSSPLANE,
     SCREEN_EDITOR
 };
 
 ScreenState currentScreen = SCREEN_MAIN;
 int selectedMainItem = 0;
-int selectedSubItem[MAIN_COUNT] = {0, 0, 0, 0, 0, 0, 0};
+int selectedSubItem[MAIN_COUNT] = {};
 
 const char *mainMenuItems[] = {
     "Network",
     "Security",
     "Docker",
+    "Crossplane",
     "Terminal",
     "Notes",
     "Tools",
     "Settings"};
-
-const char *mainMenuTags[] = {
-    "NET", "SAFE", "CTR", ">_", "TXT", "UTIL", "CFG"};
 
 const char *networkMenu[] = {
     "Wi-Fi Scanner",
@@ -90,6 +93,14 @@ const char *dockerMenu[] = {
     "Compose Cheatsheet",
     "Remote Host"};
 const int dockerMenuCount = 4;
+
+const char *crossplaneMenu[] = {
+    "Live Status",
+    "Connection",
+    "Crossplane Reference"};
+const int crossplaneMenuCount = 3;
+static_assert(sizeof(mainMenuItems) / sizeof(mainMenuItems[0]) == MAIN_COUNT, "menu items");
+static_assert(MAIN_COUNT == PocketUi::MainItems, "home grid must contain every item");
 
 const char *notesMenu[] = {
     "File Manager",
@@ -145,39 +156,30 @@ void showIpTools();
 void showSubnetHelper();
 void showBaseConverter();
 void showStorageInfo();
+void openCrossplane(ScreenState returnTo);
+void drawTerminal();
 
 /**
  * @brief Document applyTheme.
  */
 void applyTheme()
 {
+    // True-black canvas and readable neutral panels. Theme hue is limited to
+    // navigation/focus rather than washing the entire display in its color.
+    uiBg = 0x0000;
+    uiHeader = 0x10A2;
+    uiPanel = 0x18C3;
+    uiPanelAlt = 0x2945;
+    uiText = 0xFFFF;
+    uiMuted = 0xBDF7;
+    uiSuccess = 0x67EC;
+    uiWarning = 0xFDA0;
     if (themeIndex == 0)
-    {
-        uiBg = 0x0841;
-        uiHeader = 0x10A2;
-        uiPanel = 0x18E3;
-        uiPanelAlt = 0x2124;
         uiAccent = 0x4DFF;
-        uiMuted = 0x9CD3;
-    }
     else if (themeIndex == 1)
-    {
-        uiBg = 0x0020;
-        uiHeader = 0x0840;
-        uiPanel = 0x0861;
-        uiPanelAlt = 0x10A2;
-        uiAccent = 0x07E0;
-        uiMuted = 0x7BEF;
-    }
+        uiAccent = 0x67EC;
     else
-    {
-        uiBg = 0x1000;
-        uiHeader = 0x2000;
-        uiPanel = 0x3000;
-        uiPanelAlt = 0x4000;
-        uiAccent = 0xFD20;
-        uiMuted = 0xC618;
-    }
+        uiAccent = 0xFDA0;
 }
 
 /**
@@ -195,53 +197,65 @@ const char *getThemeName()
 /**
  * @brief Document drawHeader.
  */
+// Standard chrome uses the small fixed-width font. Menu labels opt into a
+// larger proportional font, then restore chrome so screens never inherit it.
+static void chromeFont()
+{
+    auto &d = M5Cardputer.Display;
+    d.setFont(&lgfx::fonts::Font0);
+    d.setTextSize(1);
+    d.setTextDatum(lgfx::textdatum_t::top_left);
+    d.setTextWrap(false, false);
+}
+
+static String fitText(String value, int maxPixels)
+{
+    auto &d = M5Cardputer.Display;
+    if (d.textWidth(value.c_str()) <= maxPixels) return value;
+    while (value.length() && d.textWidth((value + "...").c_str()) > maxPixels)
+        value.remove(value.length() - 1);
+    return value.length() ? value + "..." : String("");
+}
+
 void drawHeader(const String &title, const String &badge = "")
 {
-    M5Cardputer.Display.fillScreen(uiBg);
-    M5Cardputer.Display.fillRect(0, 0, 240, 19, uiHeader);
-    M5Cardputer.Display.drawFastHLine(0, 19, 240, uiPanelAlt);
-
-    M5Cardputer.Display.setTextSize(1);
-    M5Cardputer.Display.setTextColor(uiText);
-    M5Cardputer.Display.setCursor(6, 6);
-    M5Cardputer.Display.print(title);
-
-    if (badge.length() > 0)
+    auto &d = M5Cardputer.Display;
+    d.clearClipRect();
+    d.fillScreen(uiBg);
+    d.fillRect(0, 0, PocketUi::Width, 19, uiHeader);
+    d.drawFastHLine(0, 19, PocketUi::Width, uiPanelAlt);
+    chromeFont();
+    String badgeText = fitText(badge, 90);
+    const int badgeX = PocketUi::Width - 6 - d.textWidth(badgeText.c_str());
+    d.setTextColor(uiText);
+    d.drawString(fitText(title, badgeX - 13), 6, 6);
+    if (badgeText.length())
     {
-        M5Cardputer.Display.setTextColor(uiMuted);
-        int badgeX = 236 - (badge.length() * 6);
-        if (badgeX < 150)
-            badgeX = 150;
-        M5Cardputer.Display.setCursor(badgeX, 6);
-        M5Cardputer.Display.print(badge);
+        d.setTextColor(uiMuted);
+        d.drawString(badgeText, badgeX, 6);
     }
 }
 
-/**
- * @brief Document drawStatusHeader.
- */
 void drawStatusHeader()
 {
-    drawHeader("PLATFORM POCKET", String("v") + APP_VERSION);
-
-    uint16_t dotColor = WiFi.status() == WL_CONNECTED ? uiSuccess : uiMuted;
-    M5Cardputer.Display.fillRect(174, 7, 5, 5, dotColor);
-    M5Cardputer.Display.setTextColor(uiMuted);
-    M5Cardputer.Display.setCursor(182, 6);
-    M5Cardputer.Display.print(WiFi.status() == WL_CONNECTED ? "NET" : "OFF");
+    drawHeader("PLATFORM POCKET", "");
+    auto &d = M5Cardputer.Display;
+    const bool online = WiFi.status() == WL_CONNECTED;
+    d.fillCircle(155, 9, 2, online ? uiSuccess : uiMuted);
+    d.setTextColor(uiMuted);
+    d.drawString(online ? "NET" : "OFF", 160, 6);
+    d.drawString(APP_VERSION, 180, 6);
 }
 
-/**
- * @brief Document drawFooter.
- */
 void drawFooter(const String &hint)
 {
-    M5Cardputer.Display.fillRect(0, 121, 240, 14, uiHeader);
-    M5Cardputer.Display.drawFastHLine(0, 120, 240, uiPanelAlt);
-    M5Cardputer.Display.setTextSize(1);
-    M5Cardputer.Display.setTextColor(uiMuted);
-    M5Cardputer.Display.setCursor(6, 125);
-    M5Cardputer.Display.print(hint);
+    auto &d = M5Cardputer.Display;
+    d.clearClipRect();
+    d.fillRect(0, 121, PocketUi::Width, 14, uiHeader);
+    d.drawFastHLine(0, PocketUi::FooterTop, PocketUi::Width, uiPanelAlt);
+    chromeFont();
+    d.setTextColor(uiMuted);
+    d.drawString(fitText(hint, PocketUi::Width - 12), 6, 124);
 }
 
 /**
@@ -277,6 +291,8 @@ const char **getCurrentSubMenu()
         return securityMenu;
     case MAIN_DOCKER:
         return dockerMenu;
+    case MAIN_CROSSPLANE:
+        return crossplaneMenu;
     case MAIN_NOTES:
         return notesMenu;
     case MAIN_TOOLS:
@@ -301,6 +317,8 @@ int getCurrentSubMenuCount()
         return securityMenuCount;
     case MAIN_DOCKER:
         return dockerMenuCount;
+    case MAIN_CROSSPLANE:
+        return crossplaneMenuCount;
     case MAIN_NOTES:
         return notesMenuCount;
     case MAIN_TOOLS:
@@ -354,76 +372,46 @@ bool hasDuplicateSSID(int index)
 /**
  * @brief Document drawMainMenu.
  */
+static void drawMenuTile(PocketUi::Rect r, const char *label, bool selected)
+{
+    auto &d = M5Cardputer.Display;
+    d.fillRoundRect(r.x, r.y, r.w, r.h, 4, selected ? uiPanelAlt : uiPanel);
+    if (selected)
+    {
+        d.drawRoundRect(r.x, r.y, r.w, r.h, 4, uiAccent);
+        d.fillRoundRect(r.x + 3, r.y + 4, 3, r.h - 8, 1, uiAccent);
+    }
+    d.setFont(&lgfx::fonts::Font2);
+    d.setTextSize(1);
+    d.setTextColor(selected ? uiAccent : uiText);
+    const int labelY = r.y + (r.h - d.fontHeight()) / 2;
+    d.drawString(fitText(label, r.w - 17), r.x + 11, labelY);
+    chromeFont();
+}
+
 void drawMainMenu()
 {
     drawStatusHeader();
-
-    const int rowHeight = 19;
-    const int visibleRows = 5;
-    int first = selectedMainItem - 2;
-    if (first < 0)
-        first = 0;
-    if (first > MAIN_COUNT - visibleRows)
-        first = MAIN_COUNT - visibleRows;
-    if (first < 0)
-        first = 0;
-
-    for (int row = 0; row < visibleRows; row++)
-    {
-        int item = first + row;
-        if (item >= MAIN_COUNT)
-            break;
-
-        int y = 24 + row * rowHeight;
-        bool selected = item == selectedMainItem;
-
-        if (selected)
-        {
-            M5Cardputer.Display.fillRect(5, y, 230, 17, uiAccent);
-            M5Cardputer.Display.setTextColor(uiBg);
-        }
-        else
-        {
-            M5Cardputer.Display.fillRect(5, y, 230, 17, (row % 2 == 0) ? uiPanel : uiPanelAlt);
-            M5Cardputer.Display.setTextColor(uiText);
-        }
-
-        M5Cardputer.Display.setCursor(11, y + 5);
-        M5Cardputer.Display.print(selected ? "> " : "  ");
-        M5Cardputer.Display.print(mainMenuItems[item]);
-
-        M5Cardputer.Display.setCursor(202, y + 5);
-        M5Cardputer.Display.print(mainMenuTags[item]);
-    }
-
-    drawFooter(";/. move   ENTER open");
+    for (int i = 0; i < MAIN_COUNT; ++i)
+        drawMenuTile(PocketUi::mainTile(i), mainMenuItems[i], i == selectedMainItem);
+    drawFooter("; . , / move   ENT open   R flip");
 }
 
-/**
- * @brief Document drawSectionMenu.
- */
 void drawSectionMenu()
 {
-    drawHeader(String("< ") + getSectionTitle(), "TOOLS");
-
     const char **menu = getCurrentSubMenu();
     int count = getCurrentSubMenuCount();
     int selected = selectedSubItem[selectedMainItem];
-
-    const int rowHeight = 19;
-    for (int i = 0; i < count; i++)
+    drawHeader(getSectionTitle(), String(selected + 1) + "/" + count);
+    const int visible = 5;
+    int first = selected - visible + 1;
+    if (first < 0) first = 0;
+    for (int row = 0; row < visible && first + row < count; ++row)
     {
-        int y = 24 + i * rowHeight;
-        bool active = i == selected;
-
-        M5Cardputer.Display.fillRect(5, y, 230, 17, active ? uiAccent : ((i % 2 == 0) ? uiPanel : uiPanelAlt));
-        M5Cardputer.Display.setTextColor(active ? uiBg : uiText);
-        M5Cardputer.Display.setCursor(11, y + 5);
-        M5Cardputer.Display.print(active ? "> " : "  ");
-        M5Cardputer.Display.print(menu[i]);
+        int i = first + row;
+        drawMenuTile(PocketUi::sectionRow(row), menu[i], i == selected);
     }
-
-    drawFooter(";/. move   ENTER open   ESC back");
+    drawFooter("; . move   ENTER open   ESC back");
 }
 
 /**
@@ -435,8 +423,11 @@ void drawToolPage()
     M5Cardputer.Display.fillRect(5, 24, 230, 91, uiPanel);
     M5Cardputer.Display.setTextColor(uiText);
     M5Cardputer.Display.setTextSize(1);
+    M5Cardputer.Display.setClipRect(5, 24, 230, 91);
+    M5Cardputer.Display.setTextWrap(true, false);
     M5Cardputer.Display.setCursor(10, 29);
     M5Cardputer.Display.println(toolMessage);
+    M5Cardputer.Display.clearClipRect();
     drawFooter("ESC back");
 }
 
@@ -449,6 +440,146 @@ void openTool(const String &title, const String &message)
     toolMessage = message;
     currentScreen = SCREEN_TOOL;
     drawToolPage();
+}
+
+// The network task returns a small, validated, read-only snapshot. The
+// display and screen state are owned exclusively by the main UI loop.
+static ScreenState xpReturnScreen = SCREEN_SECTION_MENU;
+static uint32_t xpSession = 0;
+static uint32_t xpLastPoll = 0;
+static bool xpClockStarted = false;
+static PocketCrossplane::Result xpResult;
+
+static void drawXpWorkload(const char *name, const PocketCrossplane::Workload &workload, int y)
+{
+    auto &d = M5Cardputer.Display;
+    d.setCursor(10, y);
+    d.setTextColor(uiText);
+    d.print(name);
+    d.setCursor(96, y);
+    d.setTextColor(workload.state == PocketCrossplane::WorkloadState::Ready ? uiSuccess : uiWarning);
+    if (workload.ready >= 0 && workload.desired >= 0)
+        d.printf("%d/%d  %s", workload.ready, workload.desired, PocketCrossplane::workloadLabel(workload.state));
+    else
+        d.printf("--    %s", PocketCrossplane::workloadLabel(workload.state));
+}
+
+static void drawCrossplane()
+{
+    using namespace PocketCrossplane;
+    auto &d = M5Cardputer.Display;
+    drawHeader("CROSSPLANE", "DEV / RO");
+    d.fillRect(5, 23, 230, 94, uiPanel);
+    d.setTextSize(1);
+    d.setCursor(10, 29);
+    d.setTextColor(uiMuted);
+    if (xpResult.state != FetchState::Ready)
+    {
+        d.setFont(&lgfx::fonts::Font2);
+        d.setTextColor(uiText);
+        d.drawString(fetchLabel(xpResult.state), 10, 32);
+        chromeFont();
+        d.setCursor(10, 58);
+        d.setTextColor(uiText);
+        // Phase 1 deliberately has no simulated status.
+        if (xpResult.state == FetchState::NotConfigured)
+            d.println("Gateway not connected yet.");
+        else if (xpResult.state == FetchState::WifiOffline)
+            d.println("Connect saved dev Wi-Fi.");
+        else if (xpResult.state == FetchState::ClockPending)
+            d.println("TLS requires a valid clock.");
+        else if (xpResult.state == FetchState::Loading)
+            d.println("Secure read in progress...");
+        else if (xpResult.state == FetchState::Unauthorized)
+            d.println("Check read-only device token.");
+        else
+            d.println("No current status available.");
+    }
+    else
+    {
+        const auto &snapshot = xpResult.snapshot;
+        d.setTextColor(snapshot.ready ? uiSuccess : uiWarning);
+        d.println(snapshot.ready ? "WORKLOADS READY" : "WORKLOADS DEGRADED");
+        drawXpWorkload("Frontend", snapshot.frontend, 43);
+        drawXpWorkload("API", snapshot.api, 56);
+        drawXpWorkload("Professor", snapshot.professor, 69);
+        drawXpWorkload("Database", snapshot.database, 82);
+        d.setTextColor(uiText);
+        d.setCursor(10, 100);
+        d.printf("Synced:%s   Ready:%s", conditionLabel(snapshot.synced), conditionLabel(snapshot.reconciled));
+    }
+    drawFooter("ENTER refresh   ESC back");
+}
+
+static void requestCrossplane(bool reconnect)
+{
+    using namespace PocketCrossplane;
+    xpLastPoll = millis();
+    xpResult = Result{};
+    xpResult.session = xpSession;
+    if (!configured())
+        xpResult.state = FetchState::NotConfigured;
+    else if (WiFi.status() != WL_CONNECTED)
+    {
+        if (reconnect) connectWifi();
+        xpResult.state = FetchState::WifiOffline;
+    }
+    else if (!clockReady())
+    {
+        if (!xpClockStarted || reconnect) { beginClockSync(); xpClockStarted = true; }
+        xpResult.state = FetchState::ClockPending;
+    }
+    else if (busy())
+        xpResult.state = FetchState::Loading;
+    else if (start(xpSession))
+        xpResult.state = FetchState::Loading;
+    else
+        xpResult.state = FetchState::Unavailable;
+    drawCrossplane();
+}
+
+void openCrossplane(ScreenState returnTo)
+{
+    xpReturnScreen = returnTo;
+    ++xpSession;
+    xpClockStarted = false;
+    currentScreen = SCREEN_CROSSPLANE;
+    requestCrossplane(true);
+}
+
+static void serviceCrossplane()
+{
+    using namespace PocketCrossplane;
+    Result result;
+    if (receive(result) && currentScreen == SCREEN_CROSSPLANE)
+    {
+        if (result.session == xpSession)
+        {
+            xpResult = result;
+            if (WiFi.status() != WL_CONNECTED)
+            {
+                xpResult = Result{};
+                xpResult.state = FetchState::WifiOffline;
+            }
+            xpLastPoll = millis();
+            drawCrossplane();
+        }
+        else
+        {
+            // A result from a closed screen must never appear in a new session.
+            requestCrossplane(false);
+        }
+    }
+    if (currentScreen != SCREEN_CROSSPLANE || busy() || xpResult.state == FetchState::NotConfigured)
+        return;
+    if (xpResult.state == FetchState::Ready && WiFi.status() != WL_CONNECTED)
+    {
+        requestCrossplane(false);
+        return;
+    }
+    uint32_t interval = (xpResult.state == FetchState::WifiOffline || xpResult.state == FetchState::ClockPending) ? 2000 : 30000;
+    if (millis() - xpLastPoll >= interval)
+        requestCrossplane(false);
 }
 
 /**
@@ -670,7 +801,10 @@ void drawEditor()
     String view = editorBuffer;
     if (view.length() > 420)
         view = view.substring(view.length() - 420);
+    M5Cardputer.Display.setClipRect(5, 22, 230, 97);
+    M5Cardputer.Display.setTextWrap(true, false);
     M5Cardputer.Display.print(view);
+    M5Cardputer.Display.clearClipRect();
     drawFooter("ENTER save   ESC back   DEL erase");
 }
 
@@ -715,6 +849,7 @@ void runTerminalCommand()
         terminalPush("files edit snapshot diff runbooks");
         terminalPush("runbook NAME incident ...");
         terminalPush("troubleshoot TEXT uptime version");
+        terminalPush("xp / crossplane: live status");
     }
     else if (lower == "clear" || lower == "cls")
     {
@@ -1029,6 +1164,11 @@ void runTerminalCommand()
     {
         terminalPush("docker ps | images | logs");
         terminalPush("compose up -d | ps | down");
+    }
+    else if (lower == "xp" || lower == "crossplane")
+    {
+        openCrossplane(SCREEN_TERMINAL);
+        return;
     }
     else if (lower == "history")
     {
@@ -1510,6 +1650,21 @@ void executeSelectedTool()
             break;
         }
     }
+    else if (selectedMainItem == MAIN_CROSSPLANE)
+    {
+        switch (option)
+        {
+        case 0:
+            openCrossplane(SCREEN_SECTION_MENU);
+            break;
+        case 1:
+            openTool("XP CONNECTION", "Read-only HTTPS gateway.\nPrivate compile-time config.\nWi-Fi + trusted CA required.\nNever use a cluster API token.\nENTER on status retries.");
+            break;
+        case 2:
+            openTool("XP REFERENCE", "XRD = custom API schema\nXR = desired state\nComposition = resources\nSynced = reconciliation\nReady = reported readiness");
+            break;
+        }
+    }
     else if (selectedMainItem == MAIN_NOTES)
     {
         switch (option)
@@ -1579,8 +1734,16 @@ void setup()
 {
     auto cfg = M5.config();
     M5Cardputer.begin(cfg, true);
-    M5Cardputer.Display.setRotation(1);
+    displayLayoutReady = PocketUi::ensureLandscape(M5Cardputer.Display);
     M5Cardputer.Display.setBrightness(screenBrightness);
+    if (!displayLayoutReady)
+    {
+        M5Cardputer.Display.fillScreen(0x0000);
+        M5Cardputer.Display.setCursor(2, 2);
+        M5Cardputer.Display.setTextColor(0xFFFF);
+        M5Cardputer.Display.println("Unsupported display");
+        return;
+    }
     PocketStorage::begin();
     PocketWorkstation::begin();
     applyTheme();
@@ -1593,6 +1756,8 @@ void setup()
 void loop()
 {
     M5Cardputer.update();
+    if (!displayLayoutReady) return;
+    serviceCrossplane();
 
     if (!M5Cardputer.Keyboard.isChange() || !M5Cardputer.Keyboard.isPressed())
     {
@@ -1709,6 +1874,23 @@ void loop()
         return;
     }
 
+    if (currentScreen == SCREEN_CROSSPLANE)
+    {
+        if (status.esc)
+        {
+            ++xpSession;
+            xpResult = PocketCrossplane::Result{};
+            currentScreen = xpReturnScreen;
+            if (currentScreen == SCREEN_TERMINAL)
+                drawTerminal();
+            else
+                drawSectionMenu();
+        }
+        else if (status.enter)
+            requestCrossplane(true);
+        return;
+    }
+
     if (currentScreen == SCREEN_BRIGHTNESS)
     {
         if (status.esc)
@@ -1753,16 +1935,22 @@ void loop()
     {
         if (M5Cardputer.Keyboard.isKeyPressed(';'))
         {
-            selectedMainItem--;
-            if (selectedMainItem < 0)
-                selectedMainItem = MAIN_COUNT - 1;
+            selectedMainItem = PocketUi::moveMain(selectedMainItem, -1);
             drawMainMenu();
         }
         else if (M5Cardputer.Keyboard.isKeyPressed('.'))
         {
-            selectedMainItem++;
-            if (selectedMainItem >= MAIN_COUNT)
-                selectedMainItem = 0;
+            selectedMainItem = PocketUi::moveMain(selectedMainItem, 1);
+            drawMainMenu();
+        }
+        else if (M5Cardputer.Keyboard.isKeyPressed(',') || M5Cardputer.Keyboard.isKeyPressed('/'))
+        {
+            selectedMainItem = PocketUi::otherColumn(selectedMainItem);
+            drawMainMenu();
+        }
+        else if (M5Cardputer.Keyboard.isKeyPressed('r') || M5Cardputer.Keyboard.isKeyPressed('R'))
+        {
+            PocketUi::flipLandscape(M5Cardputer.Display);
             drawMainMenu();
         }
         else if (status.enter)

@@ -94,6 +94,7 @@ $RECYCLE.BIN/
 
 secrets.h
 credentials.h
+crossplane_secrets.h
 
 
 # --------------------------------------------------
