@@ -19,7 +19,7 @@ static bool parseCount(JsonVariantConst value, int16_t &out) {
 static bool parseWorkload(JsonVariantConst value, Workload &out) {
     if (!value.is<JsonObjectConst>()) return false;
     JsonObjectConst obj = value.as<JsonObjectConst>();
-    auto state = obj["state"];
+    JsonVariantConst state = obj["state"];
     if (constant(state, "ready")) out.state = WorkloadState::Ready;
     else if (constant(state, "pending")) out.state = WorkloadState::Pending;
     else if (constant(state, "unknown")) out.state = WorkloadState::Unknown;
@@ -56,7 +56,7 @@ bool parseSnapshot(const char *data, size_t length, Snapshot &out) {
         !parseWorkload(services["api"], candidate.api) ||
         !parseWorkload(services["professor"], candidate.professor) ||
         !parseWorkload(services["database"], candidate.database)) return false;
-    auto state = doc["state"];
+    JsonVariantConst state = doc["state"];
     if (!constant(state, "ready") && !constant(state, "degraded")) return false;
     const bool converged = candidate.synced == Condition::True && candidate.reconciled == Condition::True &&
         candidate.professorDesired > 0 && candidate.professorDesired == candidate.professor.desired &&
