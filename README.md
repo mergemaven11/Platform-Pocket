@@ -8,14 +8,14 @@
 ![PlatformIO](https://img.shields.io/badge/PlatformIO-Embedded-F5822A?logo=platformio&logoColor=white)
 ![License](https://img.shields.io/badge/License-Proprietary-444)
 
-> A pocket-sized ESP32-S3 platform engineering toolkit for networking, security diagnostics, Docker reference tools, a local command console, notes, and system utilities — built for the M5Stack Cardputer ADV.
+> A pocket-sized ESP32-S3 platform engineering toolkit for networking, security diagnostics, Docker reference tools, Crossplane monitoring, a local command console, notes, and system utilities — built for the M5Stack Cardputer ADV.
 
 Platform Pocket turns the Cardputer ADV into a compact handheld companion for **networking, embedded C++, platform engineering, security diagnostics, and systems work**.
 
-The v0.5 refresh focuses on making the device feel like a real product instead of a firmware demo: a compact dashboard UI, consistent screen chrome, cleaner Wi-Fi views, live themes and brightness controls, and a keyboard-driven local terminal.
+The handheld UI refresh focuses on making the device feel like a real product instead of a firmware demo: a compact dashboard UI, consistent screen chrome, cleaner Wi-Fi views, live themes and brightness controls, and a keyboard-driven local terminal.
 
 <p align="center">
-  <img src="assets/Platform-pocket-v0.5.png" alt="Platform Pocket project overview" width="100%">
+  <img src="assets/Platform-pocket-v0.5.png" alt="Prior v0.5 Platform Pocket interface" width="100%">
 </p>
 
 ---
@@ -36,11 +36,12 @@ The docs are meant to be read alongside `src/main.cpp`: learn the concept in `/d
 
 ---
 
-## ✨ v0.5 Highlights
+## ✨ Highlights
 
 - Redesigned 240×135 handheld UI
 - Compact status/header/footer system
 - Filled selection panels instead of plain `>` text menus
+- **Crossplane** read-only development status (v0.9-dev, Phase 1)
 - First-class **Terminal** screen
 - Real Cardputer keyboard text entry
 - Local command parser with useful platform/network commands
@@ -79,13 +80,18 @@ Docker
  ├─ Compose Cheatsheet
  └─ Remote Host
 
+Crossplane
+ ├─ Live Status
+ ├─ Connection
+ └─ Crossplane Reference
+
 Terminal
  └─ Local Platform Pocket shell
 
 Notes
- ├─ View Notes
- ├─ New Note
- ├─ Delete Note
+ ├─ File Manager
+ ├─ Markdown Editor
+ ├─ Incident Notebook
  └─ SD Storage
 
 Tools
@@ -114,7 +120,7 @@ Example:
 ```text
 TERMINAL                         LOCAL
 
-Platform Pocket v0.5
+Platform Pocket v0.9-dev
 local command console ready
 type help for commands
 
@@ -133,6 +139,7 @@ pocket> scan
 | `sysinfo` / `free` | CPU, heap, and flash information |
 | `uptime` | Show device uptime |
 | `docker` | Quick Docker / Compose reference |
+| `xp` / `crossplane` | Open live read-only Crossplane status |
 | `history` | Show recent command information |
 | `version` | Show Platform Pocket version |
 | `echo TEXT` | Print text back to the console |
@@ -176,11 +183,26 @@ The local console is intentionally separate from Linux/Bash. The ESP32-S3 is not
 
 ---
 
+## ☸️ Crossplane — Phase 1 (development only)
+
+Platform Pocket can display a compact, read-only status snapshot from a separately hosted Crossplane gateway over verified HTTPS. The ESP32-S3 does not run Kubernetes or Crossplane itself.
+
+- Live workload readiness and replica counts for the frontend, API, Professor and database in a compatible development stack.
+- Crossplane `Synced` and `Ready` conditions, with explicit unavailable, unauthorized and degraded states.
+- Refresh with Enter; automatic polling every 30 seconds while the status page is open. Escape returns to the previous screen.
+- No production access, direct Kubernetes credentials, shell execution, writes, scaling or restarts in Phase 1.
+
+Setup: copy `include/crossplane_secrets.example.h` to the gitignored `include/crossplane_secrets.h`, set the private HTTPS endpoint, trusted CA and dedicated read-only token, then build the Cardputer firmware. See [Crossplane setup and status contract](docs/CROSSPLANE.md). Without a configured gateway the screen reports **NOT CONFIGURED**, not simulated health.
+
+This is a development integration; a deployed compatible gateway and physical device verification are required before operational use.
+
+---
+
 ## 🎨 UI + Settings
 
 ### Themes
 
-Platform Pocket v0.5 includes three live themes:
+Platform Pocket includes three live themes:
 
 - **Midnight Cyan** — default dark ops UI
 - **Matrix Green** — classic terminal look
@@ -272,13 +294,13 @@ Primary target:
 ## 🚀 Build
 
 ```bash
-pio run
+pio run -e cardputer-adv
 ```
 
 Upload to the configured Cardputer ADV:
 
 ```bash
-pio run --target upload
+pio run -e cardputer-adv --target upload
 ```
 
 Serial monitor:
@@ -292,6 +314,11 @@ The current `platformio.ini` targets the ESP32-S3 Cardputer ADV environment. See
 ---
 
 ## 🗺️ Roadmap
+
+### Crossplane
+
+- Phase 1: read-only status client, secure connection, bounded schema parser, native regression tests, setup guide. Gateway deployment and physical device validation remain pending.
+- Phase 2 (planned): scoped alerts and diagnostic summaries; separately authorized, audited operations only after security review.
 
 ### Next
 

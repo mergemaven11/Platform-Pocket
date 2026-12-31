@@ -20,6 +20,8 @@ If you want to understand or extend the codebase, continue with:
 7. [Adding a Tool](adding-a-tool.md) — the practical pattern for extending Platform Pocket
 8. [Build and Debug](build-and-debug.md) — how the firmware becomes something running on the device
 
+For Crossplane Phase 1, see [Crossplane setup and status contract](CROSSPLANE.md).
+
 ## What the Feature Guide answers
 
 For every user-facing feature, `FEATURES.md` explains:

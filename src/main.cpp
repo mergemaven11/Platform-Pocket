@@ -5,13 +5,14 @@
 #include <mbedtls/sha256.h>
 #include "storage.h"
 #include "workstation.h"
+#include "crossplane_status.h"
 
 // ============================================================
-// PLATFORM POCKET v0.8
+// PLATFORM POCKET v0.9-dev
 // A compact handheld platform / network toolkit for Cardputer ADV.
 // ============================================================
 
-static const char *APP_VERSION = "0.8";
+static const char *APP_VERSION = "0.9-dev";
 
 // 240x135 Cardputer display palette. Values are RGB565.
 uint16_t uiBg = 0x0841;
@@ -32,6 +33,7 @@ enum MainMenuItem
     MAIN_NETWORK,
     MAIN_SECURITY,
     MAIN_DOCKER,
+    MAIN_CROSSPLANE,
     MAIN_TERMINAL,
     MAIN_NOTES,
     MAIN_TOOLS,
@@ -49,24 +51,26 @@ enum ScreenState
     SCREEN_TERMINAL,
     SCREEN_BRIGHTNESS,
     SCREEN_THEME,
+    SCREEN_CROSSPLANE,
     SCREEN_EDITOR
 };
 
 ScreenState currentScreen = SCREEN_MAIN;
 int selectedMainItem = 0;
-int selectedSubItem[MAIN_COUNT] = {0, 0, 0, 0, 0, 0, 0};
+int selectedSubItem[MAIN_COUNT] = {};
 
 const char *mainMenuItems[] = {
     "Network",
     "Security",
     "Docker",
+    "Crossplane",
     "Terminal",
     "Notes",
     "Tools",
     "Settings"};
 
 const char *mainMenuTags[] = {
-    "NET", "SAFE", "CTR", ">_", "TXT", "UTIL", "CFG"};
+    "NET", "SAFE", "CTR", "XP", ">_", "TXT", "UTIL", "CFG"};
 
 const char *networkMenu[] = {
     "Wi-Fi Scanner",
@@ -90,6 +94,14 @@ const char *dockerMenu[] = {
     "Compose Cheatsheet",
     "Remote Host"};
 const int dockerMenuCount = 4;
+
+const char *crossplaneMenu[] = {
+    "Live Status",
+    "Connection",
+    "Crossplane Reference"};
+const int crossplaneMenuCount = 3;
+static_assert(sizeof(mainMenuItems) / sizeof(mainMenuItems[0]) == MAIN_COUNT, "menu items");
+static_assert(sizeof(mainMenuTags) / sizeof(mainMenuTags[0]) == MAIN_COUNT, "menu tags");
 
 const char *notesMenu[] = {
     "File Manager",
@@ -145,6 +157,8 @@ void showIpTools();
 void showSubnetHelper();
 void showBaseConverter();
 void showStorageInfo();
+void openCrossplane(ScreenState returnTo);
+void drawTerminal();
 
 /**
  * @brief Document applyTheme.
@@ -277,6 +291,8 @@ const char **getCurrentSubMenu()
         return securityMenu;
     case MAIN_DOCKER:
         return dockerMenu;
+    case MAIN_CROSSPLANE:
+        return crossplaneMenu;
     case MAIN_NOTES:
         return notesMenu;
     case MAIN_TOOLS:
@@ -301,6 +317,8 @@ int getCurrentSubMenuCount()
         return securityMenuCount;
     case MAIN_DOCKER:
         return dockerMenuCount;
+    case MAIN_CROSSPLANE:
+        return crossplaneMenuCount;
     case MAIN_NOTES:
         return notesMenuCount;
     case MAIN_TOOLS:
@@ -449,6 +467,142 @@ void openTool(const String &title, const String &message)
     toolMessage = message;
     currentScreen = SCREEN_TOOL;
     drawToolPage();
+}
+
+// The network task returns a small, validated, read-only snapshot. The
+// display and screen state are owned exclusively by the main UI loop.
+static ScreenState xpReturnScreen = SCREEN_SECTION_MENU;
+static uint32_t xpSession = 0;
+static uint32_t xpLastPoll = 0;
+static bool xpClockStarted = false;
+static PocketCrossplane::Result xpResult;
+
+static void drawXpWorkload(const char *name, const PocketCrossplane::Workload &workload, int y)
+{
+    auto &d = M5Cardputer.Display;
+    d.setCursor(10, y);
+    d.setTextColor(uiText);
+    d.print(name);
+    d.setCursor(96, y);
+    d.setTextColor(workload.state == PocketCrossplane::WorkloadState::Ready ? uiSuccess : uiWarning);
+    if (workload.ready >= 0 && workload.desired >= 0)
+        d.printf("%d/%d  %s", workload.ready, workload.desired, PocketCrossplane::workloadLabel(workload.state));
+    else
+        d.printf("--    %s", PocketCrossplane::workloadLabel(workload.state));
+}
+
+static void drawCrossplane()
+{
+    using namespace PocketCrossplane;
+    auto &d = M5Cardputer.Display;
+    drawHeader("CROSSPLANE", "DEV / RO");
+    d.fillRect(5, 23, 230, 94, uiPanel);
+    d.setTextSize(1);
+    d.setCursor(10, 29);
+    d.setTextColor(uiMuted);
+    if (xpResult.state != FetchState::Ready)
+    {
+        d.println(fetchLabel(xpResult.state));
+        d.setCursor(10, 49);
+        d.setTextColor(uiText);
+        if (xpResult.state == FetchState::NotConfigured)
+            d.println("Set private config + rebuild.");
+        else if (xpResult.state == FetchState::WifiOffline)
+            d.println("Connect saved dev Wi-Fi.");
+        else if (xpResult.state == FetchState::ClockPending)
+            d.println("TLS requires a valid clock.");
+        else if (xpResult.state == FetchState::Loading)
+            d.println("Secure read in progress...");
+        else if (xpResult.state == FetchState::Unauthorized)
+            d.println("Check read-only device token.");
+        else
+            d.println("No current status available.");
+    }
+    else
+    {
+        const auto &snapshot = xpResult.snapshot;
+        d.setTextColor(snapshot.ready ? uiSuccess : uiWarning);
+        d.println(snapshot.ready ? "WORKLOADS READY" : "WORKLOADS DEGRADED");
+        drawXpWorkload("Frontend", snapshot.frontend, 43);
+        drawXpWorkload("API", snapshot.api, 56);
+        drawXpWorkload("Professor", snapshot.professor, 69);
+        drawXpWorkload("Database", snapshot.database, 82);
+        d.setTextColor(uiText);
+        d.setCursor(10, 100);
+        d.printf("Synced:%s   Ready:%s", conditionLabel(snapshot.synced), conditionLabel(snapshot.reconciled));
+    }
+    drawFooter("ENTER refresh   ESC back");
+}
+
+static void requestCrossplane(bool reconnect)
+{
+    using namespace PocketCrossplane;
+    xpLastPoll = millis();
+    xpResult = Result{};
+    xpResult.session = xpSession;
+    if (!configured())
+        xpResult.state = FetchState::NotConfigured;
+    else if (WiFi.status() != WL_CONNECTED)
+    {
+        if (reconnect) connectWifi();
+        xpResult.state = FetchState::WifiOffline;
+    }
+    else if (!clockReady())
+    {
+        if (!xpClockStarted || reconnect) { beginClockSync(); xpClockStarted = true; }
+        xpResult.state = FetchState::ClockPending;
+    }
+    else if (busy())
+        xpResult.state = FetchState::Loading;
+    else if (start(xpSession))
+        xpResult.state = FetchState::Loading;
+    else
+        xpResult.state = FetchState::Unavailable;
+    drawCrossplane();
+}
+
+void openCrossplane(ScreenState returnTo)
+{
+    xpReturnScreen = returnTo;
+    ++xpSession;
+    xpClockStarted = false;
+    currentScreen = SCREEN_CROSSPLANE;
+    requestCrossplane(true);
+}
+
+static void serviceCrossplane()
+{
+    using namespace PocketCrossplane;
+    Result result;
+    if (receive(result) && currentScreen == SCREEN_CROSSPLANE)
+    {
+        if (result.session == xpSession)
+        {
+            xpResult = result;
+            if (WiFi.status() != WL_CONNECTED)
+            {
+                xpResult = Result{};
+                xpResult.state = FetchState::WifiOffline;
+            }
+            xpLastPoll = millis();
+            drawCrossplane();
+        }
+        else
+        {
+            // A result from a closed screen must never appear in a new session.
+            requestCrossplane(false);
+        }
+    }
+    if (currentScreen != SCREEN_CROSSPLANE || busy() || xpResult.state == FetchState::NotConfigured)
+        return;
+    if (xpResult.state == FetchState::Ready && WiFi.status() != WL_CONNECTED)
+    {
+        requestCrossplane(false);
+        return;
+    }
+    uint32_t interval = (xpResult.state == FetchState::WifiOffline || xpResult.state == FetchState::ClockPending) ? 2000 : 30000;
+    if (millis() - xpLastPoll >= interval)
+        requestCrossplane(false);
 }
 
 /**
@@ -715,6 +869,7 @@ void runTerminalCommand()
         terminalPush("files edit snapshot diff runbooks");
         terminalPush("runbook NAME incident ...");
         terminalPush("troubleshoot TEXT uptime version");
+        terminalPush("xp / crossplane: live status");
     }
     else if (lower == "clear" || lower == "cls")
     {
@@ -1029,6 +1184,11 @@ void runTerminalCommand()
     {
         terminalPush("docker ps | images | logs");
         terminalPush("compose up -d | ps | down");
+    }
+    else if (lower == "xp" || lower == "crossplane")
+    {
+        openCrossplane(SCREEN_TERMINAL);
+        return;
     }
     else if (lower == "history")
     {
@@ -1510,6 +1670,21 @@ void executeSelectedTool()
             break;
         }
     }
+    else if (selectedMainItem == MAIN_CROSSPLANE)
+    {
+        switch (option)
+        {
+        case 0:
+            openCrossplane(SCREEN_SECTION_MENU);
+            break;
+        case 1:
+            openTool("XP CONNECTION", "Read-only HTTPS gateway.\nPrivate compile-time config.\nWi-Fi + trusted CA required.\nNever use a cluster API token.\nENTER on status retries.");
+            break;
+        case 2:
+            openTool("XP REFERENCE", "XRD = custom API schema\nXR = desired state\nComposition = resources\nSynced = reconciliation\nReady = reported readiness");
+            break;
+        }
+    }
     else if (selectedMainItem == MAIN_NOTES)
     {
         switch (option)
@@ -1593,6 +1768,7 @@ void setup()
 void loop()
 {
     M5Cardputer.update();
+    serviceCrossplane();
 
     if (!M5Cardputer.Keyboard.isChange() || !M5Cardputer.Keyboard.isPressed())
     {
@@ -1706,6 +1882,23 @@ void loop()
         {
             drawTerminal();
         }
+        return;
+    }
+
+    if (currentScreen == SCREEN_CROSSPLANE)
+    {
+        if (status.esc)
+        {
+            ++xpSession;
+            xpResult = PocketCrossplane::Result{};
+            currentScreen = xpReturnScreen;
+            if (currentScreen == SCREEN_TERMINAL)
+                drawTerminal();
+            else
+                drawSectionMenu();
+        }
+        else if (status.enter)
+            requestCrossplane(true);
         return;
     }
 
