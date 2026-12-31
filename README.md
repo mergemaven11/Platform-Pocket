@@ -284,7 +284,7 @@ Primary target:
 
 - C++
 - Arduino framework
-- PlatformIO
+- PlatformIO (ESP32 platform pinned to 6.12.0 for the Arduino 2.x SHA-256 API)
 - M5Cardputer / M5Unified / M5GFX
 - VS Code
 - Git + GitHub
