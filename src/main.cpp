@@ -6,13 +6,14 @@
 #include "storage.h"
 #include "workstation.h"
 #include "crossplane_status.h"
+#include <UiLayout.h>
 
 // ============================================================
-// PLATFORM POCKET v0.9-dev
+// PLATFORM POCKET v0.9.1-dev
 // A compact handheld platform / network toolkit for Cardputer ADV.
 // ============================================================
 
-static const char *APP_VERSION = "0.9-dev";
+static const char *APP_VERSION = "0.9.1-dev";
 
 // 240x135 Cardputer display palette. Values are RGB565.
 uint16_t uiBg = 0x0841;
@@ -26,7 +27,8 @@ uint16_t uiSuccess = 0x47E8;
 uint16_t uiWarning = 0xFD20;
 
 int themeIndex = 0;
-int screenBrightness = 160;
+int screenBrightness = 115;
+bool displayLayoutReady = false;
 
 enum MainMenuItem
 {
@@ -69,9 +71,6 @@ const char *mainMenuItems[] = {
     "Tools",
     "Settings"};
 
-const char *mainMenuTags[] = {
-    "NET", "SAFE", "CTR", "XP", ">_", "TXT", "UTIL", "CFG"};
-
 const char *networkMenu[] = {
     "Wi-Fi Scanner",
     "Wi-Fi Info",
@@ -101,7 +100,7 @@ const char *crossplaneMenu[] = {
     "Crossplane Reference"};
 const int crossplaneMenuCount = 3;
 static_assert(sizeof(mainMenuItems) / sizeof(mainMenuItems[0]) == MAIN_COUNT, "menu items");
-static_assert(sizeof(mainMenuTags) / sizeof(mainMenuTags[0]) == MAIN_COUNT, "menu tags");
+static_assert(MAIN_COUNT == PocketUi::MainItems, "home grid must contain every item");
 
 const char *notesMenu[] = {
     "File Manager",
@@ -165,33 +164,22 @@ void drawTerminal();
  */
 void applyTheme()
 {
+    // True-black canvas and readable neutral panels. Theme hue is limited to
+    // navigation/focus rather than washing the entire display in its color.
+    uiBg = 0x0000;
+    uiHeader = 0x10A2;
+    uiPanel = 0x18C3;
+    uiPanelAlt = 0x2945;
+    uiText = 0xFFFF;
+    uiMuted = 0xBDF7;
+    uiSuccess = 0x67EC;
+    uiWarning = 0xFDA0;
     if (themeIndex == 0)
-    {
-        uiBg = 0x0841;
-        uiHeader = 0x10A2;
-        uiPanel = 0x18E3;
-        uiPanelAlt = 0x2124;
         uiAccent = 0x4DFF;
-        uiMuted = 0x9CD3;
-    }
     else if (themeIndex == 1)
-    {
-        uiBg = 0x0020;
-        uiHeader = 0x0840;
-        uiPanel = 0x0861;
-        uiPanelAlt = 0x10A2;
-        uiAccent = 0x07E0;
-        uiMuted = 0x7BEF;
-    }
+        uiAccent = 0x67EC;
     else
-    {
-        uiBg = 0x1000;
-        uiHeader = 0x2000;
-        uiPanel = 0x3000;
-        uiPanelAlt = 0x4000;
-        uiAccent = 0xFD20;
-        uiMuted = 0xC618;
-    }
+        uiAccent = 0xFDA0;
 }
 
 /**
@@ -209,53 +197,65 @@ const char *getThemeName()
 /**
  * @brief Document drawHeader.
  */
+// Standard chrome uses the small fixed-width font. Menu labels opt into a
+// larger proportional font, then restore chrome so screens never inherit it.
+static void chromeFont()
+{
+    auto &d = M5Cardputer.Display;
+    d.setFont(&lgfx::fonts::Font0);
+    d.setTextSize(1);
+    d.setTextDatum(lgfx::textdatum_t::top_left);
+    d.setTextWrap(false, false);
+}
+
+static String fitText(String value, int maxPixels)
+{
+    auto &d = M5Cardputer.Display;
+    if (d.textWidth(value.c_str()) <= maxPixels) return value;
+    while (value.length() && d.textWidth((value + "...").c_str()) > maxPixels)
+        value.remove(value.length() - 1);
+    return value.length() ? value + "..." : String("");
+}
+
 void drawHeader(const String &title, const String &badge = "")
 {
-    M5Cardputer.Display.fillScreen(uiBg);
-    M5Cardputer.Display.fillRect(0, 0, 240, 19, uiHeader);
-    M5Cardputer.Display.drawFastHLine(0, 19, 240, uiPanelAlt);
-
-    M5Cardputer.Display.setTextSize(1);
-    M5Cardputer.Display.setTextColor(uiText);
-    M5Cardputer.Display.setCursor(6, 6);
-    M5Cardputer.Display.print(title);
-
-    if (badge.length() > 0)
+    auto &d = M5Cardputer.Display;
+    d.clearClipRect();
+    d.fillScreen(uiBg);
+    d.fillRect(0, 0, PocketUi::Width, 19, uiHeader);
+    d.drawFastHLine(0, 19, PocketUi::Width, uiPanelAlt);
+    chromeFont();
+    String badgeText = fitText(badge, 90);
+    const int badgeX = PocketUi::Width - 6 - d.textWidth(badgeText.c_str());
+    d.setTextColor(uiText);
+    d.drawString(fitText(title, badgeX - 13), 6, 6);
+    if (badgeText.length())
     {
-        M5Cardputer.Display.setTextColor(uiMuted);
-        int badgeX = 236 - (badge.length() * 6);
-        if (badgeX < 150)
-            badgeX = 150;
-        M5Cardputer.Display.setCursor(badgeX, 6);
-        M5Cardputer.Display.print(badge);
+        d.setTextColor(uiMuted);
+        d.drawString(badgeText, badgeX, 6);
     }
 }
 
-/**
- * @brief Document drawStatusHeader.
- */
 void drawStatusHeader()
 {
-    drawHeader("PLATFORM POCKET", String("v") + APP_VERSION);
-
-    uint16_t dotColor = WiFi.status() == WL_CONNECTED ? uiSuccess : uiMuted;
-    M5Cardputer.Display.fillRect(174, 7, 5, 5, dotColor);
-    M5Cardputer.Display.setTextColor(uiMuted);
-    M5Cardputer.Display.setCursor(182, 6);
-    M5Cardputer.Display.print(WiFi.status() == WL_CONNECTED ? "NET" : "OFF");
+    drawHeader("PLATFORM POCKET", "");
+    auto &d = M5Cardputer.Display;
+    const bool online = WiFi.status() == WL_CONNECTED;
+    d.fillCircle(155, 9, 2, online ? uiSuccess : uiMuted);
+    d.setTextColor(uiMuted);
+    d.drawString(online ? "NET" : "OFF", 160, 6);
+    d.drawString(APP_VERSION, 180, 6);
 }
 
-/**
- * @brief Document drawFooter.
- */
 void drawFooter(const String &hint)
 {
-    M5Cardputer.Display.fillRect(0, 121, 240, 14, uiHeader);
-    M5Cardputer.Display.drawFastHLine(0, 120, 240, uiPanelAlt);
-    M5Cardputer.Display.setTextSize(1);
-    M5Cardputer.Display.setTextColor(uiMuted);
-    M5Cardputer.Display.setCursor(6, 125);
-    M5Cardputer.Display.print(hint);
+    auto &d = M5Cardputer.Display;
+    d.clearClipRect();
+    d.fillRect(0, 121, PocketUi::Width, 14, uiHeader);
+    d.drawFastHLine(0, PocketUi::FooterTop, PocketUi::Width, uiPanelAlt);
+    chromeFont();
+    d.setTextColor(uiMuted);
+    d.drawString(fitText(hint, PocketUi::Width - 12), 6, 124);
 }
 
 /**
@@ -372,76 +372,46 @@ bool hasDuplicateSSID(int index)
 /**
  * @brief Document drawMainMenu.
  */
+static void drawMenuTile(PocketUi::Rect r, const char *label, bool selected)
+{
+    auto &d = M5Cardputer.Display;
+    d.fillRoundRect(r.x, r.y, r.w, r.h, 4, selected ? uiPanelAlt : uiPanel);
+    if (selected)
+    {
+        d.drawRoundRect(r.x, r.y, r.w, r.h, 4, uiAccent);
+        d.fillRoundRect(r.x + 3, r.y + 4, 3, r.h - 8, 1, uiAccent);
+    }
+    d.setFont(&lgfx::fonts::Font2);
+    d.setTextSize(1);
+    d.setTextColor(selected ? uiAccent : uiText);
+    const int labelY = r.y + (r.h - d.fontHeight()) / 2;
+    d.drawString(fitText(label, r.w - 17), r.x + 11, labelY);
+    chromeFont();
+}
+
 void drawMainMenu()
 {
     drawStatusHeader();
-
-    const int rowHeight = 19;
-    const int visibleRows = 5;
-    int first = selectedMainItem - 2;
-    if (first < 0)
-        first = 0;
-    if (first > MAIN_COUNT - visibleRows)
-        first = MAIN_COUNT - visibleRows;
-    if (first < 0)
-        first = 0;
-
-    for (int row = 0; row < visibleRows; row++)
-    {
-        int item = first + row;
-        if (item >= MAIN_COUNT)
-            break;
-
-        int y = 24 + row * rowHeight;
-        bool selected = item == selectedMainItem;
-
-        if (selected)
-        {
-            M5Cardputer.Display.fillRect(5, y, 230, 17, uiAccent);
-            M5Cardputer.Display.setTextColor(uiBg);
-        }
-        else
-        {
-            M5Cardputer.Display.fillRect(5, y, 230, 17, (row % 2 == 0) ? uiPanel : uiPanelAlt);
-            M5Cardputer.Display.setTextColor(uiText);
-        }
-
-        M5Cardputer.Display.setCursor(11, y + 5);
-        M5Cardputer.Display.print(selected ? "> " : "  ");
-        M5Cardputer.Display.print(mainMenuItems[item]);
-
-        M5Cardputer.Display.setCursor(202, y + 5);
-        M5Cardputer.Display.print(mainMenuTags[item]);
-    }
-
-    drawFooter(";/. move   ENTER open");
+    for (int i = 0; i < MAIN_COUNT; ++i)
+        drawMenuTile(PocketUi::mainTile(i), mainMenuItems[i], i == selectedMainItem);
+    drawFooter("; . , / move   ENT open   R flip");
 }
 
-/**
- * @brief Document drawSectionMenu.
- */
 void drawSectionMenu()
 {
-    drawHeader(String("< ") + getSectionTitle(), "TOOLS");
-
     const char **menu = getCurrentSubMenu();
     int count = getCurrentSubMenuCount();
     int selected = selectedSubItem[selectedMainItem];
-
-    const int rowHeight = 19;
-    for (int i = 0; i < count; i++)
+    drawHeader(getSectionTitle(), String(selected + 1) + "/" + count);
+    const int visible = 5;
+    int first = selected - visible + 1;
+    if (first < 0) first = 0;
+    for (int row = 0; row < visible && first + row < count; ++row)
     {
-        int y = 24 + i * rowHeight;
-        bool active = i == selected;
-
-        M5Cardputer.Display.fillRect(5, y, 230, 17, active ? uiAccent : ((i % 2 == 0) ? uiPanel : uiPanelAlt));
-        M5Cardputer.Display.setTextColor(active ? uiBg : uiText);
-        M5Cardputer.Display.setCursor(11, y + 5);
-        M5Cardputer.Display.print(active ? "> " : "  ");
-        M5Cardputer.Display.print(menu[i]);
+        int i = first + row;
+        drawMenuTile(PocketUi::sectionRow(row), menu[i], i == selected);
     }
-
-    drawFooter(";/. move   ENTER open   ESC back");
+    drawFooter("; . move   ENTER open   ESC back");
 }
 
 /**
@@ -453,8 +423,11 @@ void drawToolPage()
     M5Cardputer.Display.fillRect(5, 24, 230, 91, uiPanel);
     M5Cardputer.Display.setTextColor(uiText);
     M5Cardputer.Display.setTextSize(1);
+    M5Cardputer.Display.setClipRect(5, 24, 230, 91);
+    M5Cardputer.Display.setTextWrap(true, false);
     M5Cardputer.Display.setCursor(10, 29);
     M5Cardputer.Display.println(toolMessage);
+    M5Cardputer.Display.clearClipRect();
     drawFooter("ESC back");
 }
 
@@ -502,11 +475,15 @@ static void drawCrossplane()
     d.setTextColor(uiMuted);
     if (xpResult.state != FetchState::Ready)
     {
-        d.println(fetchLabel(xpResult.state));
-        d.setCursor(10, 49);
+        d.setFont(&lgfx::fonts::Font2);
         d.setTextColor(uiText);
+        d.drawString(fetchLabel(xpResult.state), 10, 32);
+        chromeFont();
+        d.setCursor(10, 58);
+        d.setTextColor(uiText);
+        // Phase 1 deliberately has no simulated status.
         if (xpResult.state == FetchState::NotConfigured)
-            d.println("Set private config + rebuild.");
+            d.println("Gateway not connected yet.");
         else if (xpResult.state == FetchState::WifiOffline)
             d.println("Connect saved dev Wi-Fi.");
         else if (xpResult.state == FetchState::ClockPending)
@@ -824,7 +801,10 @@ void drawEditor()
     String view = editorBuffer;
     if (view.length() > 420)
         view = view.substring(view.length() - 420);
+    M5Cardputer.Display.setClipRect(5, 22, 230, 97);
+    M5Cardputer.Display.setTextWrap(true, false);
     M5Cardputer.Display.print(view);
+    M5Cardputer.Display.clearClipRect();
     drawFooter("ENTER save   ESC back   DEL erase");
 }
 
@@ -1754,8 +1734,16 @@ void setup()
 {
     auto cfg = M5.config();
     M5Cardputer.begin(cfg, true);
-    M5Cardputer.Display.setRotation(1);
+    displayLayoutReady = PocketUi::ensureLandscape(M5Cardputer.Display);
     M5Cardputer.Display.setBrightness(screenBrightness);
+    if (!displayLayoutReady)
+    {
+        M5Cardputer.Display.fillScreen(0x0000);
+        M5Cardputer.Display.setCursor(2, 2);
+        M5Cardputer.Display.setTextColor(0xFFFF);
+        M5Cardputer.Display.println("Unsupported display");
+        return;
+    }
     PocketStorage::begin();
     PocketWorkstation::begin();
     applyTheme();
@@ -1768,6 +1756,7 @@ void setup()
 void loop()
 {
     M5Cardputer.update();
+    if (!displayLayoutReady) return;
     serviceCrossplane();
 
     if (!M5Cardputer.Keyboard.isChange() || !M5Cardputer.Keyboard.isPressed())
@@ -1946,16 +1935,22 @@ void loop()
     {
         if (M5Cardputer.Keyboard.isKeyPressed(';'))
         {
-            selectedMainItem--;
-            if (selectedMainItem < 0)
-                selectedMainItem = MAIN_COUNT - 1;
+            selectedMainItem = PocketUi::moveMain(selectedMainItem, -1);
             drawMainMenu();
         }
         else if (M5Cardputer.Keyboard.isKeyPressed('.'))
         {
-            selectedMainItem++;
-            if (selectedMainItem >= MAIN_COUNT)
-                selectedMainItem = 0;
+            selectedMainItem = PocketUi::moveMain(selectedMainItem, 1);
+            drawMainMenu();
+        }
+        else if (M5Cardputer.Keyboard.isKeyPressed(',') || M5Cardputer.Keyboard.isKeyPressed('/'))
+        {
+            selectedMainItem = PocketUi::otherColumn(selectedMainItem);
+            drawMainMenu();
+        }
+        else if (M5Cardputer.Keyboard.isKeyPressed('r') || M5Cardputer.Keyboard.isKeyPressed('R'))
+        {
+            PocketUi::flipLandscape(M5Cardputer.Display);
             drawMainMenu();
         }
         else if (status.enter)

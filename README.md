@@ -41,7 +41,7 @@ The docs are meant to be read alongside `src/main.cpp`: learn the concept in `/d
 - Redesigned 240×135 handheld UI
 - Compact status/header/footer system
 - Filled selection panels instead of plain `>` text menus
-- **Crossplane** read-only development status (v0.9-dev, Phase 1)
+- **Crossplane** read-only development status (v0.9.1-dev, Phase 1)
 - First-class **Terminal** screen
 - Real Cardputer keyboard text entry
 - Local command parser with useful platform/network commands
@@ -56,6 +56,8 @@ The docs are meant to be read alongside `src/main.cpp`: learn the concept in `/d
 ---
 
 ## 🧭 Main Menu
+
+The v0.9.1-dev display correction verifies a 240×135 landscape framebuffer at startup instead of forcing a rotation number. All eight categories are visible in a two-column home grid, with larger labels, high-contrast focus outlines and separated status/header/footer. Use `;` / `.` to move through the existing menu order; `,` / `/` changes columns. Press `R` on the home screen to rotate the display by 180° if it is upside down (for the current session). Physical screen validation is still required.
 
 ```text
 PLATFORM POCKET
@@ -120,7 +122,7 @@ Example:
 ```text
 TERMINAL                         LOCAL
 
-Platform Pocket v0.9-dev
+Platform Pocket v0.9.1-dev
 local command console ready
 type help for commands
 
